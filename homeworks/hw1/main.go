@@ -8,11 +8,6 @@ import (
 	"strings"
 )
 
-type World struct {
-	rooms  map[string]*Room
-	player *Player
-}
-
 type Room struct {
 	name        string
 	description string
@@ -27,21 +22,33 @@ type Player struct {
 	hasBackpack bool
 }
 
+type World struct {
+	rooms  map[string]*Room
+	player *Player
+}
+
 var world *World
+
+const (
+	startMessage string = `=== Текстовая игра ===
+Доступные команды:
+- осмотреться
+- идти [комната]
+- взять [предмет]
+- надеть [предмет]
+- применить [предмет] [цель]
+Для выхода введите "выход"
+----------------------------`
+	unknownCommand string = "неизвестная команда"
+)
 
 func main() {
 	initGame()
-
-	println("=== Текстовая игра MUD ===")
-	println("Доступные команды: осмотреться, идти [комната], взять [предмет], надеть [предмет], применить [предмет] [цель]")
-	println("Для выхода введите 'выход'")
-	println("---------------------------")
+	println(startMessage)
 
 	reader := bufio.NewReader(os.Stdin)
-
 	for {
 		print("> ")
-
 		command, _ := reader.ReadString('\n')
 		command = strings.TrimSpace(command)
 
@@ -49,9 +56,8 @@ func main() {
 			break
 		}
 
-		result := handleCommand(command)
-		println(result)
-		println("---")
+		response := handleCommand(command)
+		println(response)
 	}
 }
 
@@ -108,44 +114,45 @@ func initGame() {
 	}
 }
 
+// Парсер команд
 func handleCommand(command string) string {
 	parts := strings.Split(command, " ")
-
 	if len(parts) == 0 {
-		return "неизвестная команда"
+		return unknownCommand
 	}
 
 	switch cmd := parts[0]; cmd {
 	case "осмотреться":
 		if len(parts) != 1 {
-			return "неизвестная команда"
+			return unknownCommand
 		}
 		return Look()
 	case "идти":
 		if len(parts) != 2 {
-			return "неизвестная команда"
+			return unknownCommand
 		}
 		return Move(parts[1])
 	case "взять":
 		if len(parts) != 2 {
-			return "неизвестная команда"
+			return unknownCommand
 		}
 		return Take(parts[1])
 	case "надеть":
 		if len(parts) != 2 {
-			return "неизвестная команда"
+			return unknownCommand
 		}
-		return Wear(parts[1])
+		return Equip(parts[1])
 	case "применить":
 		if len(parts) != 3 {
-			return "неизвестная команда"
+			return unknownCommand
 		}
 		return Use(parts[1], parts[2])
 	default:
-		return "неизвестная команда"
+		return unknownCommand
 	}
 }
 
+// Осматривает комнату
 func Look() string {
 	switch world.player.currentRoom.name {
 	case "кухня":
@@ -165,11 +172,12 @@ func Look() string {
 	}
 }
 
-func lookItems(start, end string) string {
-	message := start
-	exists := false
+// Выводит список предметов в комнате.
+func lookItems(startText, endText string) string {
+	message := startText
+	itemsExist := false
 
-	// Сортируем ключи по алфавиту
+	// Сортируем места с предметами [на столе, на стуле] по алфавиту
 	places := make([]string, 0, len(world.player.currentRoom.items))
 	for place := range world.player.currentRoom.items {
 		places = append(places, place)
@@ -179,8 +187,8 @@ func lookItems(start, end string) string {
 	for _, place := range places {
 		items := world.player.currentRoom.items[place]
 		if len(items) > 0 {
-			if exists == false {
-				exists = true
+			if itemsExist == false {
+				itemsExist = true
 			} else {
 				message += ", "
 			}
@@ -194,53 +202,45 @@ func lookItems(start, end string) string {
 		}
 	}
 
-	if world.player.currentRoom.name == "комната" && exists == false {
-		message += "пустая комната"
+	if world.player.currentRoom.name == "комната" && itemsExist == false {
+		message = "пустая комната"
 	}
-	// message += end
-	if message != start {
-		if end != "" {
-			message += ", " + end
-		}
-		message += ". "
+
+	if endText != "" {
+		message += ", " + endText
 	}
-	return message + Where()
+	return message + ". " + whereToGo()
 }
 
-func Where() string {
-	currentRoom := world.player.currentRoom
-
+// Выводит список комнат для перемещения.
+func whereToGo() string {
 	message := "можно пройти - "
-	for i, path := range currentRoom.pathways {
+	for i, path := range world.player.currentRoom.pathways {
 		if i > 0 {
 			message += ", "
 		}
 		message += path
 	}
-
 	return message
 }
 
+// Перемещает игрока.
 func Move(destination string) string {
-	// currentRoom := world.player.currentRoom
 	if slices.Contains(world.player.currentRoom.pathways, destination) {
 		if destination == "домой" {
 			destination = "коридор"
-			// world.player.currentRoom = world.rooms["коридор"]
 		}
 		if world.rooms[destination].unlocked == false {
 			return "дверь закрыта"
 		}
 		world.player.currentRoom = world.rooms[destination]
-		return world.player.currentRoom.description + " " + Where()
+		return world.player.currentRoom.description + " " + whereToGo()
 	}
 	return "нет пути в " + destination
 }
 
+// Добавляет предмет в инвентарь игрока.
 func Take(targetItem string) string {
-	if targetItem == "рюкзак" {
-		return Wear(targetItem)
-	}
 	if world.player.hasBackpack == false {
 		return "некуда класть"
 	}
@@ -258,47 +258,53 @@ func Take(targetItem string) string {
 	return "нет такого"
 }
 
-func Use(item, target string) string {
-	if slices.Contains(world.player.inventory, item) == false {
-		return "нет предмета в инвентаре - " + item
+// Экипирует и активирует предмет.
+func Equip(targetItem string) string {
+	if targetItem != "рюкзак" {
+		return "нет такого"
 	}
-	switch item {
-	case "ключи":
-		if target == "дверь" {
-			switch world.player.currentRoom.name {
-			case "улица":
-				return door("коридор")
-			case "коридор":
-				return door("улица")
-			}
-		}
-	}
-	return "не к чему применить"
-}
 
-func door(path string) string {
-	// door := world.rooms[path].unlocked
-	if world.rooms[path].unlocked == false {
-		world.rooms[path].unlocked = true
-		return "дверь открыта"
-	}
-	world.rooms[path].unlocked = false
-	return "дверь закрыта"
-}
-
-func Wear(targetItem string) string {
-	switch targetItem {
-	case "рюкзак":
-		currentRoom := world.player.currentRoom
-		for key, items := range currentRoom.items {
-			for i, item := range items {
-				if item == targetItem {
-					world.player.hasBackpack = true
-					currentRoom.items[key] = append(items[:i], items[i+1:]...)
-					return "вы надели: " + targetItem
-				}
+	currentRoom := world.player.currentRoom
+	for place, items := range currentRoom.items {
+		for i, item := range items {
+			if item == targetItem {
+				world.player.hasBackpack = true
+				currentRoom.items[place] = append(items[:i], items[i+1:]...)
+				return "вы надели: " + targetItem
 			}
 		}
 	}
 	return "нет такого"
+}
+
+// Применяет item к target.
+func Use(item, target string) string {
+	if slices.Contains(world.player.inventory, item) == false {
+		return "нет предмета в инвентаре - " + item
+	}
+
+	if item == "ключи" && target == "дверь" {
+		return useKeys()
+	}
+
+	return "не к чему применить"
+}
+
+// Использует ключи для открытия/закрытия двери.
+func useKeys() string {
+	connections := map[string]string{
+		"коридор": "улица",
+		"улица":   "коридор",
+	}
+	targetRoom, ok := connections[world.player.currentRoom.name]
+	if !ok {
+		return "не к чему применить"
+	}
+
+	if world.rooms[targetRoom].unlocked == false {
+		world.rooms[targetRoom].unlocked = true
+		return "дверь открыта"
+	}
+	world.rooms[targetRoom].unlocked = false
+	return "дверь закрыта"
 }
