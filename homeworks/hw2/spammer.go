@@ -6,6 +6,8 @@ import (
 	"sync"
 )
 
+// Параллельно запускает пайплайн из функций cmd:
+// SelectUsers, SelectMessages, CheckSpam, CombineResults.
 func RunPipeline(cmds ...cmd) {
 	if len(cmds) == 0 {
 		return
@@ -13,7 +15,6 @@ func RunPipeline(cmds ...cmd) {
 
 	var wg sync.WaitGroup
 	channels := make([]chan interface{}, len(cmds)+1)
-
 	for i := range channels {
 		channels[i] = make(chan interface{})
 	}
@@ -26,18 +27,19 @@ func RunPipeline(cmds ...cmd) {
 			cmd(channels[i], channels[i+1])
 		}(i, command)
 	}
-
 	wg.Wait()
 }
 
+// Параллельно выполняет GetUser через emails в in
+// и возвращает уникальных пользователей в out.
 func SelectUsers(in, out chan interface{}) {
 	seen := make(map[uint64]bool)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
-	for emailInterface := range in {
+	getUsers := func(email string) {
 		wg.Add(1)
-		go func(email string) {
+		go func() {
 			defer wg.Done()
 
 			user := GetUser(email)
@@ -45,30 +47,29 @@ func SelectUsers(in, out chan interface{}) {
 			mu.Lock()
 			if !seen[user.ID] {
 				seen[user.ID] = true
-				mu.Unlock()
 				out <- user
-			} else {
-				mu.Unlock()
 			}
-		}(emailInterface.(string))
+			mu.Unlock()
+		}()
 	}
 
+	for emailInterface := range in {
+		getUsers(emailInterface.(string))
+	}
 	wg.Wait()
 }
 
+// Параллельно выполняет GetMessages с поддержкой батчей
+// через users в in и возвращает msgID в out.
 func SelectMessages(in, out chan interface{}) {
-	var batch []User
+	batch := make([]User, 0, GetMessagesMaxUsersBatch)
 	var wg sync.WaitGroup
 
 	sendBatch := func(users []User) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			msgIDs, err := GetMessages(users...)
-			if err != nil {
-				// Игнорирование ошибки
-				return
-			}
+			msgIDs, _ := GetMessages(users...)
 
 			for _, msgID := range msgIDs {
 				out <- msgID
@@ -77,58 +78,56 @@ func SelectMessages(in, out chan interface{}) {
 	}
 
 	for userInterface := range in {
-		user := userInterface.(User)
-		batch = append(batch, user)
+		batch = append(batch, userInterface.(User))
 
-		if len(batch) >= GetMessagesMaxUsersBatch {
+		if len(batch) == GetMessagesMaxUsersBatch {
 			sendBatch(batch)
-			batch = nil
+			batch = make([]User, 0, GetMessagesMaxUsersBatch)
 		}
 	}
 	if len(batch) > 0 {
 		sendBatch(batch)
 	}
-
 	wg.Wait()
 }
 
+// Параллельно выполняет HasSpam с защитой от брута
+// через MsgID в in и возвращает MsgData в out.
 func CheckSpam(in, out chan interface{}) {
-	var wg sync.WaitGroup
 	semaphore := make(chan struct{}, HasSpamMaxAsyncRequests)
+	var wg sync.WaitGroup
 
-	for msgIDInterface := range in {
-		msgID := msgIDInterface.(MsgID)
-
+	checkSpam := func(id MsgID) {
 		wg.Add(1)
-		go func(id MsgID) {
+		go func() {
 			defer wg.Done()
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
 
-			hasSpam, err := HasSpam(id)
-			if err != nil {
-				// Игнорирование ошибки
-				return
-			}
+			hasSpam, _ := HasSpam(id)
 
 			out <- MsgData{
 				ID:      id,
 				HasSpam: hasSpam,
 			}
-		}(msgID)
+		}()
 	}
 
+	for msgIDInterface := range in {
+		checkSpam(msgIDInterface.(MsgID))
+	}
 	wg.Wait()
 }
 
+// Ожидает все MsgData в in, сортирует по наличию спама и MsgID,
+// а затем выводит строку в формате "<has_spam> <msg_id>" в out.
 func CombineResults(in, out chan interface{}) {
 	var results []MsgData
-
 	for msgDataInterface := range in {
-		msgData := msgDataInterface.(MsgData)
-		results = append(results, msgData)
+		results = append(results, msgDataInterface.(MsgData))
 	}
 
+	// Сначала идут письма со спамом, потом без спама
 	sort.Slice(results, func(i, j int) bool {
 		if results[i].HasSpam != results[j].HasSpam {
 			return results[i].HasSpam && !results[j].HasSpam
